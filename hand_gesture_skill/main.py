@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""hand_gesture — make the D1 dexterous hand perform a finger "dance".
+"""hand_gesture — make a six-axis dexterous hand perform a finger "dance".
 
-One LLM-callable MCP tool for the D1 dexterous hand:
+One LLM-callable MCP tool for any hand primitive exposing the standard
+six-axis layout (thumb bend, thumb oppose, index, middle, ring, pinky):
 
   * gesture_dance(duration_s) — rhythmic open/close wiggle across all fingers
                                 for the requested duration, then return to open.
 
-The skill is a pure robonix consumer — it discovers the d1_hand primitive via
-atlas and drives it over gRPC (hand/move_joint); it never opens the CAN bus
-itself. The dance is a plain open/close ping-pong loop over the 6 hand axes,
-lifted from beingbeyond_d1_sdk.dex_hand.DexHand.gesture_dance (the SDK's own
-loop calls DexHand.set_joint_pos directly; here the identical [0,1] 6-vector is
-sent through the primitive instead).
+Reused from syswonder/skill-hand-gesture-rbnx (MulanPSL-2.0). The skill is a
+pure robonix consumer — it discovers the hand primitive via atlas and drives it
+over gRPC (hand/move_joint); it never touches the hardware bus itself. The
+dance is a plain open/close ping-pong loop over the 6 hand axes, lifted from
+beingbeyond_d1_sdk.dex_hand.DexHand.gesture_dance (the SDK's own loop calls
+DexHand.set_joint_pos directly; here the identical [0,1] 6-vector is sent
+through the primitive instead).
 
 Lifecycle (skill-kind): rbnx boot stops at INACTIVE; the executor fires
 CMD_ACTIVATE on the first MCP call. on_activate connects the hand primitive;
@@ -35,7 +37,6 @@ from hand_gesture_mcp import (  # noqa: E402
 )
 
 log = logging.getLogger("hand_gesture")
-logging.basicConfig(level=logging.INFO, format="[hand_gesture] %(levelname)s %(message)s")
 
 # Dance parameters. Only duration is pilot-facing; the wiggle amplitude / step
 # interval / start pose are the SDK gesture_dance defaults (see dex_hand.py).
@@ -84,7 +85,7 @@ def _dance(hand, duration_s: float) -> None:
     if n != len(_START):
         raise RuntimeError(
             f"hand reports {n} axes, dance is defined for {len(_START)} "
-            "(expects the D1 6-axis DexHand layout)")
+            "(expects the standard 6-axis hand layout)")
 
     cur = [min(max(v, _LO[i]), _HI[i]) for i, v in enumerate(_START)]
     direction = [-1.0] * n
@@ -144,7 +145,7 @@ def init(cfg: dict):
 
 @hand_gesture.on_activate
 def activate():
-    """INACTIVE → ACTIVE. Discover + connect the d1_hand primitive over gRPC.
+    """INACTIVE → ACTIVE. Discover + connect the hand primitive over gRPC.
     Returns Deferred(...) when the primitive isn't online yet — rbnx boot / the
     executor surface that and retry."""
     from hand_gesture_skill.primitive_clients import connect_primitives
@@ -171,6 +172,10 @@ def deactivate():
             hand.open_hand()
         except Exception:  # noqa: BLE001
             log.exception("open_hand on deactivate failed")
+        try:
+            hand.close()
+        except Exception:  # noqa: BLE001
+            log.exception("closing hand channels on deactivate failed")
     _state["hand"] = None
     log.info("deactivated")
     return Ok()
@@ -178,9 +183,16 @@ def deactivate():
 
 @hand_gesture.on_shutdown
 def shutdown():
-    """any → TERMINATED. Last-chance cleanup."""
+    """any → TERMINATED. Last-chance cleanup (no motion)."""
+    hand = _state["hand"]
+    if hand is not None:
+        try:
+            hand.close()
+        except Exception:  # noqa: BLE001
+            log.exception("closing hand channels on shutdown failed")
     _state["hand"] = None
     log.info("shutdown")
+    return Ok()
 
 
 def main() -> int:

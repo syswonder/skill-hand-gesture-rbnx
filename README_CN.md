@@ -2,64 +2,81 @@
 
 *[English](./README.md)*
 
-`robonix.skill.hand_gesture` — 让 BeingBeyond D1 五指灵巧手"跳舞"：所有手指按节奏
-开合摆动指定时长，结束后回到张开位。单个 MCP 工具，纯手部动作，不动机械臂、不用相机。
+`robonix.skill.hand_gesture` —— 让六轴灵巧手“跳手指舞”的通用技能：所有手指按
+指定时长有节奏地张开/收拢，结束后手回到完全张开。仅一个 MCP 工具，只动手。
 
-调用语义、参数、边界与依赖的完整说明见 [`CAPABILITY.md`](./CAPABILITY.md)（注册阶段
-读入交给 Atlas，pilot 通过 `read_capability_doc` 取用）。本文件只讲部署与构建。
+通用六轴手部技能，行为保持不变，按当前 Robonix 包规范做了最小适配：
+
+- `package_manifest.yaml` 显式声明 `transport: mcp`；
+- 移除了旧版命名空间私有 `driver.v1.toml`，生命周期 Driver 由框架自动提供
+  （`robonix/lifecycle/driver`，从 manifest 省略）；
+- `scripts/build.sh` / `scripts/start.sh` 改为自带 uv venv + `rbnx codegen --mcp`，
+  不再依赖特定机器的 conda 环境；
+- 原生 gRPC 通道在 `on_deactivate` / `on_shutdown` 关闭，`on_shutdown` 返回 `Ok()`；
+- 文档改为通用六轴手说明：任何实现标准 `robonix/primitive/hand/*` 契约的手部
+  primitive 都可以驱动。
+
+跳舞动作本身（起始位姿、摆幅 0.1、步长 0.1 s、范围 `_LO/_HI`、结束张开）
+与原 D1 手势保持一致。
 
 ## 能力
 
 | 能力约定 | 传输 | 作用 |
 |---|---|---|
-| `robonix/skill/hand_gesture/driver` | gRPC | 生命周期 |
-| `robonix/skill/hand_gesture/gesture_dance` | MCP | 跳舞 `duration_s` 秒（默认 3，上限 30） |
+| `robonix/skill/hand_gesture/gesture_dance` | MCP | 跳舞 `duration_s` 秒（默认 3，上限 30），结束后手张开 |
+
+完整调用语义见 [`CAPABILITY.md`](./CAPABILITY.md)。
 
 ## 运行时依赖
 
-技能是纯 robonix **消费者**，`on_activate` 经 atlas 发现并连接下列原语，全程通过 gRPC
-驱动，自身不开 CAN 总线：
+技能是纯消费者，`on_activate` 经 atlas 发现并连接手部 primitive，全程 gRPC：
 
 | 原语 | 用到的契约 |
 |---|---|
-| `robonix.primitive.beingbeyond.d1.hand` | `hand/move_joint`、`hand/info` |
+| 任意六轴手部 primitive（`robonix/primitive/hand`） | `hand/info`、`hand/move_joint` |
 
-原语未上线时 `on_activate` 返回 `Deferred` 等待重试，不会直接失败。
+原语未上线时 `on_activate` 返回 `Deferred` 等待重试。轴顺序在激活时从
+`hand/info` 读取（thumb_bend, thumb_rotate, index, middle, ring, pinky）。
 
 ## 配置
 
-无。跳舞时长是逐次调用的 MCP 参数，摆幅（0.1）、步长间隔（0.1 s）与起始位姿固定为
-SDK `gesture_dance` 默认值。部署清单里传 `config: {}`（见根目录 `config.spec`）。
+无。manifest 中传 `config: {}`。
 
 ## 构建与启动
 
 ```bash
-bash scripts/build.sh   # rbnx codegen --mcp，生成 MCP Request/Response 类
-rbnx caps -v | grep hand_gesture
-rbnx chat               # 例："动动手指" / "跳个舞"
+# 在本仓库根目录：
+bash scripts/build.sh
+rbnx validate .
+
+# 在部署清单中引用（如 robot-inspire-rh56/robonix_manifest.yaml）：
+#   skill:
+#     - name: hand_gesture
+#       url: https://github.com/syswonder/skill-hand-gesture-rbnx
+#       branch: main
+#       config: {}
 ```
 
-技能类包在 `rbnx boot` 后停在 `INACTIVE`，首次 MCP 调用由 executor 触发 `CMD_ACTIVATE`——
-这是预期状态，不是启动失败。
-
-`scripts/start.sh` 默认用 `$HOME/miniconda3/envs/bb_d1_robonix/bin/python3`（含
-`robonix_api` + `grpcio`），可用 `HAND_GESTURE_PYTHON` 覆盖。无额外清理动作，
-故不提供 `scripts/stop.sh`。
+`rbnx boot` 后技能停在 `INACTIVE`，首次 MCP 调用（经 executor/pilot）触发
+`CMD_ACTIVATE`——这是预期状态。
 
 ## 安全
 
-跳舞是空载手势，不夹取任何物体。开始前确认手周围无异物、手指不与桌面或机械臂干涉。
-任何中途出错都会把手命令到完全张开，不会停在半握状态。
+- 所有归一化目标最终由手部 primitive 按本体限位解释（`axis_angle_ranges` 及
+  manifest 配置中的力/速度上限），意外指间接触会被力限保护。
+- 跳舞为空载手势，开始前确认手周围无桌面/线缆/机械臂干涉。
+- 结束或中途出错都会把手命令到张开位；`on_deactivate` 同样张开。
+- 复用/真机执行前须经操作者确认（见仓库根 README）。
 
 ## 目录
 
 ```
-package_manifest.yaml   config.spec   CAPABILITY.md   README.md
+package_manifest.yaml   config.spec   CAPABILITY.md   README.md   README_CN.md   LICENSE
 scripts/{build.sh, start.sh}
-capabilities/{driver.v1.toml, gesture_dance.v1.toml, lib/hand_gesture/srv/GestureDance.srv}
+capabilities/{gesture_dance.v1.toml, lib/hand_gesture/srv/GestureDance.srv}
 hand_gesture_skill/{__init__.py, main.py, primitive_clients.py}
 ```
 
 ## License
 
-MulanPSL-2.0
+MulanPSL-2.0（保留上游许可证，见 `LICENSE`）。
